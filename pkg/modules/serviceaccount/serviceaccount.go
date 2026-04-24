@@ -36,10 +36,10 @@ type Module interface {
 	Update(context.Context, valuer.UUID, *serviceaccounttypes.ServiceAccount) error
 
 	// Assign a role to the service account. this is safe to retry
-	SetRole(context.Context, valuer.UUID, valuer.UUID, valuer.UUID) error
+	SetRole(context.Context, valuer.UUID, valuer.UUID, valuer.UUID, ...SetRoleOption) error
 
 	// Assigns a role by name to service account, this is safe to retry
-	SetRoleByName(context.Context, valuer.UUID, valuer.UUID, string) error
+	SetRoleByName(context.Context, valuer.UUID, valuer.UUID, string, ...SetRoleOption) error
 
 	// Revokes a role from service account, this is safe to retry
 	DeleteRole(context.Context, valuer.UUID, valuer.UUID, valuer.UUID) error

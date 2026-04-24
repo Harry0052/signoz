@@ -110,22 +110,22 @@ func (module *module) Update(ctx context.Context, orgID valuer.UUID, input *serv
 	return nil
 }
 
-func (module *module) SetRole(ctx context.Context, orgID valuer.UUID, id valuer.UUID, roleID valuer.UUID) error {
+func (module *module) SetRole(ctx context.Context, orgID valuer.UUID, id valuer.UUID, roleID valuer.UUID, opts ...serviceaccount.SetRoleOption) error {
 	role, err := module.authz.Get(ctx, orgID, roleID)
 	if err != nil {
 		return err
 	}
 
-	return module.setRole(ctx, orgID, id, role)
+	return module.setRole(ctx, orgID, id, role, opts...)
 }
 
-func (module *module) SetRoleByName(ctx context.Context, orgID valuer.UUID, id valuer.UUID, name string) error {
+func (module *module) SetRoleByName(ctx context.Context, orgID valuer.UUID, id valuer.UUID, name string, opts ...serviceaccount.SetRoleOption) error {
 	role, err := module.authz.GetByOrgIDAndName(ctx, orgID, name)
 	if err != nil {
 		return err
 	}
 
-	return module.setRole(ctx, orgID, id, role)
+	return module.setRole(ctx, orgID, id, role, opts...)
 }
 
 func (module *module) DeleteRole(ctx context.Context, orgID valuer.UUID, id valuer.UUID, roleID valuer.UUID) error {
@@ -375,7 +375,63 @@ func (module *module) getOrGetSetIdentity(ctx context.Context, serviceAccountID 
 	return identity, nil
 }
 
-func (module *module) setRole(ctx context.Context, orgID valuer.UUID, id valuer.UUID, role *authtypes.Role) error {
+// allowedAssignersForRole returns the role selectors that permit assigning the
+// given target role. Admin can assign any role. For other managed roles,
+// each level can assign itself and below. For custom roles the caller must
+// hold admin or the exact role.
+func allowedAssignersForRole(targetRole string) []authtypes.Selector {
+	adminSelector := authtypes.MustNewSelector(authtypes.TypeRole, authtypes.SigNozAdminRoleName)
+
+	// Admin is always allowed to assign any role.
+	if targetRole == authtypes.SigNozAdminRoleName {
+		return []authtypes.Selector{adminSelector}
+	}
+
+	// Managed hierarchy below admin: editor > viewer.
+	managedBelow := []string{
+		authtypes.SigNozEditorRoleName,
+		authtypes.SigNozViewerRoleName,
+	}
+	for index, name := range managedBelow {
+		if name == targetRole {
+			selectors := []authtypes.Selector{adminSelector}
+			for _, allowedRole := range managedBelow[:index+1] {
+				selectors = append(selectors, authtypes.MustNewSelector(authtypes.TypeRole, allowedRole))
+			}
+			return selectors
+		}
+	}
+
+	// Custom role: admin or exact role holder.
+	return []authtypes.Selector{
+		adminSelector,
+		authtypes.MustNewSelector(authtypes.TypeRole, targetRole),
+	}
+}
+
+func (module *module) setRole(ctx context.Context, orgID valuer.UUID, id valuer.UUID, role *authtypes.Role, opts ...serviceaccount.SetRoleOption) error {
+	options := serviceaccount.NewSetRoleOptions(opts...)
+
+	// Verify the caller holds a role that permits assigning the target role.
+	// For managed roles this follows a downward-assignment model:
+	//   admin can assign admin, editor, viewer
+	//   editor can assign editor, viewer
+	//   viewer can assign viewer
+	// For custom roles the caller must hold the exact role.
+	// Skipped for system-internal calls (e.g., cloud integration creating a viewer SA).
+	if !options.ShouldSkipEscalationGuard() {
+		claims, err := authtypes.ClaimsFromContext(ctx)
+		if err != nil {
+			return err
+		}
+
+		roleSelectors := allowedAssignersForRole(role.Name)
+		err = module.authz.CheckWithTupleCreation(ctx, claims, orgID, authtypes.RelationAssignee, authtypes.TypeableRole, roleSelectors, roleSelectors)
+		if err != nil {
+			return errors.Newf(errors.TypeForbidden, authtypes.ErrCodeAuthZForbidden, "caller does not hold a role that permits assigning %q", role.Name)
+		}
+	}
+
 	serviceAccount, err := module.GetWithRoles(ctx, orgID, id)
 	if err != nil {
 		return err
@@ -430,3 +486,4 @@ func apiKeyCacheKey(apiKey string) string {
 func identityCacheKey(serviceAccountID valuer.UUID) string {
 	return "identity::" + serviceAccountID.String()
 }
+
